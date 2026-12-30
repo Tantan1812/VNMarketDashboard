@@ -32,10 +32,13 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 DATA_DIR = BASE_DIR / "data"
 DB_FILE = DATA_DIR / "dashboard.db"
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 
 DB_LOCK = threading.Lock()
 CACHE_LOCK = threading.Lock()
+RATE_LOCK = threading.Lock()
 MARKET_CACHE: dict[str, Any] = {"timestamp": 0.0, "data": None}
+AUTH_RATE_BUCKETS: dict[str, list[float]] = {}
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 
 MIME_TYPES = {
@@ -91,9 +94,40 @@ BASE_GOLD: list[dict[str, Any]] = [
 DEFAULT_WATCHLIST: list[str] = ["VCB", "FPT", "HPG", "TCB", "MWG", "SSI", "VNM", "PNJ"]
 
 
+class _PGConnWrapper:
+    """Thin adapter so PostgreSQL connections accept SQLite-style '?' placeholders."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> Any:
+        return self._conn.execute(sql.replace("?", "%s"), params)
+
+    def executemany(self, sql: str, seq: list[tuple[Any, ...]]) -> Any:
+        pg_sql = sql.replace("?", "%s")
+        with self._conn.cursor() as cur:
+            cur.executemany(pg_sql, seq)
+            return cur
+
+
 @contextmanager
 def get_db() -> Any:
-    """Open a SQLite connection, commit on success, and always close it."""
+    """Open a PostgreSQL (if DATABASE_URL is set) or SQLite connection."""
+    if DATABASE_URL:
+        import psycopg  # type: ignore[import-not-found]
+        from psycopg.rows import dict_row  # type: ignore[import-not-found]
+
+        conn = psycopg.connect(DATABASE_URL, row_factory=dict_row)
+        try:
+            yield _PGConnWrapper(conn)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return
+
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row
     try:
@@ -107,54 +141,63 @@ def get_db() -> Any:
 
 
 def init_db() -> None:
-    """Initialize SQLite tables if they do not exist."""
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with DB_LOCK, get_db() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT UNIQUE NOT NULL,
-                password_hash TEXT NOT NULL,
-                created_at REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS sessions (
-                token TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                expires_at REAL NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS portfolio (
-                id TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                asset_type TEXT NOT NULL,
-                symbol TEXT NOT NULL,
-                name TEXT NOT NULL,
-                quantity REAL NOT NULL,
-                unit TEXT NOT NULL,
-                avg_price REAL NOT NULL,
-                note TEXT NOT NULL DEFAULT '',
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS alerts (
-                id TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                asset_type TEXT NOT NULL,
-                symbol TEXT NOT NULL,
-                label TEXT NOT NULL,
-                condition TEXT NOT NULL,
-                target_price REAL NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-            CREATE TABLE IF NOT EXISTS watchlist (
-                user_id INTEGER NOT NULL,
-                symbol TEXT NOT NULL,
-                PRIMARY KEY (user_id, symbol),
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-            """
+    """Initialize database tables in PostgreSQL or SQLite."""
+    if not DATABASE_URL:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+    id_col = "SERIAL PRIMARY KEY" if DATABASE_URL else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    num_type = "DOUBLE PRECISION" if DATABASE_URL else "REAL"
+    ddl_statements = [
+        f"""
+        CREATE TABLE IF NOT EXISTS users (
+            id {id_col},
+            username TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            created_at {num_type} NOT NULL
         )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS sessions (
+            token TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            expires_at {num_type} NOT NULL
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS portfolio (
+            id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            asset_type TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            name TEXT NOT NULL,
+            quantity {num_type} NOT NULL,
+            unit TEXT NOT NULL,
+            avg_price {num_type} NOT NULL,
+            note TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        f"""
+        CREATE TABLE IF NOT EXISTS alerts (
+            id TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            asset_type TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            label TEXT NOT NULL,
+            condition TEXT NOT NULL,
+            target_price {num_type} NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS watchlist (
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            symbol TEXT NOT NULL,
+            PRIMARY KEY (user_id, symbol)
+        )
+        """,
+    ]
+    with DB_LOCK, get_db() as conn:
+        for stmt in ddl_statements:
+            conn.execute(stmt)
 
 
 def hash_password(password: str, salt: str | None = None) -> str:
@@ -186,13 +229,13 @@ def create_user(username: str, password: str) -> tuple[int | None, str | None]:
         existing = conn.execute("SELECT id FROM users WHERE username = ?", (clean_user,)).fetchone()
         if existing:
             return None, "Tên đăng nhập đã tồn tại"
-        cur = conn.execute(
-            "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
+        row_created = conn.execute(
+            "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?) RETURNING id",
             (clean_user, pw_hash, time.time()),
-        )
-        user_id = int(cur.lastrowid)
+        ).fetchone()
+        user_id = int(row_created["id"])
         conn.executemany(
-            "INSERT OR IGNORE INTO watchlist (user_id, symbol) VALUES (?, ?)",
+            "INSERT INTO watchlist (user_id, symbol) VALUES (?, ?) ON CONFLICT (user_id, symbol) DO NOTHING",
             [(user_id, sym) for sym in DEFAULT_WATCHLIST],
         )
         return user_id, None
@@ -653,12 +696,40 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def current_user(self) -> dict[str, Any] | None:
         return get_session_user(self.get_session_token())
 
+    def get_client_ip(self) -> str:
+        fwd = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        return fwd or self.client_address[0]
+
+    def is_rate_limited(self, key: str, limit: int = 10, window_sec: int = 60) -> bool:
+        now = time.time()
+        with RATE_LOCK:
+            timestamps = [t for t in AUTH_RATE_BUCKETS.get(key, []) if now - t < window_sec]
+            if len(timestamps) >= limit:
+                AUTH_RATE_BUCKETS[key] = timestamps
+                return True
+            timestamps.append(now)
+            AUTH_RATE_BUCKETS[key] = timestamps
+            return False
+
+    def cookie_flags(self) -> str:
+        is_https = (
+            self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+            or bool(os.environ.get("RENDER"))
+        )
+        return "HttpOnly; SameSite=Lax" + ("; Secure" if is_https else "")
+
+    def send_security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+
     def send_json(self, payload: Any, status: int = HTTPStatus.OK, set_cookie: str | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_security_headers()
         if set_cookie is not None:
             self.send_header("Set-Cookie", set_cookie)
         self.end_headers()
@@ -684,6 +755,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(content)))
+        self.send_security_headers()
         self.end_headers()
         self.wfile.write(content)
 
@@ -736,7 +808,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         if path == "/api/auth/logout":
             delete_session(self.get_session_token())
-            self.send_json({"ok": True}, set_cookie="vn_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+            self.send_json({"ok": True}, set_cookie=f"vn_session=; Path=/; Max-Age=0; {self.cookie_flags()}")
             return
 
         body = self.read_json_body()
@@ -745,22 +817,28 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/auth/register":
+            if self.is_rate_limited(f"reg:{self.get_client_ip()}", limit=6, window_sec=60):
+                self.send_json({"error": "Bạn thao tác quá nhanh, vui lòng thử lại sau 1 phút."}, HTTPStatus.TOO_MANY_REQUESTS)
+                return
             user_id, err = create_user(str(body.get("username", "")), str(body.get("password", "")))
             if err or user_id is None:
                 self.send_json({"error": err or "Không thể đăng ký"}, HTTPStatus.BAD_REQUEST)
                 return
             token = create_session(user_id)
-            cookie = f"vn_session={token}; Path=/; Max-Age={SESSION_TTL_SECONDS}; HttpOnly; SameSite=Lax"
+            cookie = f"vn_session={token}; Path=/; Max-Age={SESSION_TTL_SECONDS}; {self.cookie_flags()}"
             self.send_json({"authenticated": True, "username": str(body.get("username", "")).strip().lower()}, HTTPStatus.CREATED, set_cookie=cookie)
             return
 
         if path == "/api/auth/login":
+            if self.is_rate_limited(f"login:{self.get_client_ip()}", limit=10, window_sec=60):
+                self.send_json({"error": "Bạn thử đăng nhập quá nhiều lần, vui lòng đợi 1 phút."}, HTTPStatus.TOO_MANY_REQUESTS)
+                return
             user_id = authenticate_user(str(body.get("username", "")), str(body.get("password", "")))
             if user_id is None:
                 self.send_json({"error": "Sai tên đăng nhập hoặc mật khẩu"}, HTTPStatus.UNAUTHORIZED)
                 return
             token = create_session(user_id)
-            cookie = f"vn_session={token}; Path=/; Max-Age={SESSION_TTL_SECONDS}; HttpOnly; SameSite=Lax"
+            cookie = f"vn_session={token}; Path=/; Max-Age={SESSION_TTL_SECONDS}; {self.cookie_flags()}"
             self.send_json({"authenticated": True, "username": str(body.get("username", "")).strip().lower()}, set_cookie=cookie)
             return
 
@@ -788,8 +866,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             with DB_LOCK, get_db() as conn:
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO portfolio (id, user_id, asset_type, symbol, name, quantity, unit, avg_price, note)
+                    INSERT INTO portfolio (id, user_id, asset_type, symbol, name, quantity, unit, avg_price, note)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (id) DO UPDATE SET
+                        asset_type = excluded.asset_type,
+                        symbol = excluded.symbol,
+                        name = excluded.name,
+                        quantity = excluded.quantity,
+                        unit = excluded.unit,
+                        avg_price = excluded.avg_price,
+                        note = excluded.note
                     """,
                     (item_id, user["id"], asset_type, symbol, name, qty, unit, avg_price, note),
                 )
@@ -813,8 +899,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             with DB_LOCK, get_db() as conn:
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO alerts (id, user_id, asset_type, symbol, label, condition, target_price, enabled)
+                    INSERT INTO alerts (id, user_id, asset_type, symbol, label, condition, target_price, enabled)
                     VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                    ON CONFLICT (id) DO UPDATE SET
+                        asset_type = excluded.asset_type,
+                        symbol = excluded.symbol,
+                        label = excluded.label,
+                        condition = excluded.condition,
+                        target_price = excluded.target_price,
+                        enabled = excluded.enabled
                     """,
                     (alert_id, user["id"], asset_type, symbol, label, condition, target_price),
                 )

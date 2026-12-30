@@ -14,6 +14,13 @@ const fmtVnd = (n) => new Intl.NumberFormat("vi-VN").format(Math.round(n || 0)) 
 const fmtNum = (n, d = 0) =>
   new Intl.NumberFormat("vi-VN", { minimumFractionDigits: d, maximumFractionDigits: d }).format(n || 0);
 const fmtMil = (n) => (n / 1_000_000).toFixed(2) + " tr";
+const escapeHtml = (str) =>
+  String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 
 function stockColorClass(stock) {
   if (stock.price >= stock.ceiling) return "ceil";
@@ -153,7 +160,7 @@ function renderAlertsBanner() {
       .map((al) => {
         const cur = getCurrentPrice(al.assetType, al.symbol);
         const op = al.condition === "above" ? "≥" : "≤";
-        return `<span>[${al.label || al.symbol}: <b>${fmtVnd(cur)}</b> ${op} ${fmtVnd(al.targetPrice)}]</span>`;
+        return `<span>[${escapeHtml(al.label || al.symbol)}: <b>${fmtVnd(cur)}</b> ${op} ${fmtVnd(al.targetPrice)}]</span>`;
       })
       .join(" ");
 }
@@ -481,13 +488,13 @@ function renderPortfolioTable() {
 
       return `
         <tr>
-          <td><strong>${item.name || item.symbol}</strong><br><span class="muted-text">${typeLabel} • ${item.note || "-"}</span></td>
-          <td class="num">${fmtNum(item.quantity, item.assetType === "gold" ? 2 : 0)} ${item.unit}</td>
+          <td><strong>${escapeHtml(item.name || item.symbol)}</strong><br><span class="muted-text">${typeLabel} • ${escapeHtml(item.note || "-")}</span></td>
+          <td class="num">${fmtNum(item.quantity, item.assetType === "gold" ? 2 : 0)} ${escapeHtml(item.unit)}</td>
           <td class="num">${fmtVnd(item.avgPrice)}</td>
           <td class="num"><strong>${fmtVnd(curPrice)}</strong></td>
           <td class="num"><strong>${fmtVnd(marketVal)}</strong></td>
           <td class="num ${cls}">${signPrefix(pnl)}${fmtVnd(pnl)}<br><small>(${signPrefix(pnlPct)}${fmtNum(pnlPct, 2)}%)</small></td>
-          <td class="num"><button class="btn btn-danger" data-del-pf="${item.id}">Xóa</button></td>
+          <td class="num"><button class="btn btn-danger" data-del-pf="${escapeHtml(item.id)}">Xóa</button></td>
         </tr>
       `;
     })
@@ -530,11 +537,11 @@ function renderAlertsTable() {
       const condText = al.condition === "above" ? "≥" : "≤";
       return `
         <tr>
-          <td><strong>${al.label || al.symbol}</strong></td>
+          <td><strong>${escapeHtml(al.label || al.symbol)}</strong></td>
           <td class="num">${fmtVnd(cur)}</td>
           <td class="num">${condText} <strong>${fmtVnd(al.targetPrice)}</strong></td>
           <td>${statusHtml}</td>
-          <td class="num"><button class="btn btn-danger" data-del-al="${al.id}">Xóa</button></td>
+          <td class="num"><button class="btn btn-danger" data-del-al="${escapeHtml(al.id)}">Xóa</button></td>
         </tr>
       `;
     })
@@ -582,7 +589,7 @@ function renderAuthArea() {
   const area = document.getElementById("authArea");
   if (state.user) {
     area.innerHTML = `
-      <span class="user-pill">👤 ${state.user}</span>
+      <span class="user-pill">👤 ${escapeHtml(state.user)}</span>
       <button id="logoutBtn" class="btn btn-secondary" type="button">Đăng xuất</button>
     `;
     document.getElementById("logoutBtn").addEventListener("click", async () => {
