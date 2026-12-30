@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VN Market Control — Kiểm Soát Giá Vàng & Chứng Khoán</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">VN</div>
+      <div>
+        <h1>VN Market Control</h1>
+        <p class="subtitle">Bảng điều khiển Giá Vàng &amp; Chứng Khoán Việt Nam</p>
+      </div>
+    </div>
+
+    <div class="topbar-controls">
+      <span id="sourceBadge" class="badge badge-demo">● Đang tải...</span>
+      <span id="updatedAt" class="muted-text">--:--:--</span>
+      <label class="toggle-wrap" title="Tự động cập nhật mỗi 5 giây">
+        <input type="checkbox" id="autoRefreshToggle" checked />
+        <span>Tự động (5s)</span>
+      </label>
+      <button id="refreshBtn" class="btn btn-secondary" type="button">↻ Làm mới</button>
+      <button id="themeBtn" class="btn btn-secondary" type="button" title="Đổi giao diện Sáng/Tối">🌙 Tối</button>
+      <div id="authArea" class="auth-area"></div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Triggered Alerts Banner -->
+    <section id="alertBanner" class="alert-banner hidden"></section>
+
+    <!-- Market Indices Ticker Strip -->
+    <section id="indicesStrip" class="indices-strip"></section>
+
+    <!-- KPI Summary Row -->
+    <section class="kpi-grid">
+      <article class="kpi-card">
+        <div class="kpi-label">Tổng Tài Sản Danh Mục</div>
+        <div id="kpiTotalAsset" class="kpi-value">--</div>
+        <div id="kpiTotalPnl" class="kpi-sub">--</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">Vàng SJC TP.HCM (Bán ra)</div>
+        <div id="kpiSjcSell" class="kpi-value gold-text">--</div>
+        <div id="kpiSjcSpread" class="kpi-sub">--</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">Vàng Nhẫn 9999 (Bán ra)</div>
+        <div id="kpiNhanSell" class="kpi-value gold-text">--</div>
+        <div id="kpiWorldGold" class="kpi-sub">--</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-label">Cơ Cấu Đầu Tư</div>
+        <div id="kpiAllocation" class="kpi-value">--</div>
+        <div id="kpiHoldingCount" class="kpi-sub">--</div>
+      </article>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn active" data-tab="overview">Tổng quan &amp; Biểu đồ</button>
+      <button class="tab-btn" data-tab="gold">Giá Vàng Trong Nước</button>
+      <button class="tab-btn" data-tab="stocks">Bảng Điện Chứng Khoán</button>
+      <button class="tab-btn" data-tab="portfolio">Quản Lý Danh Mục</button>
+      <button class="tab-btn" data-tab="alerts">Cảnh Báo Giá <span id="alertCountBadge" class="pill">0</span></button>
+    </nav>
+
+    <!-- TAB 1: OVERVIEW & CHARTS -->
+    <section id="tab-overview" class="tab-panel active">
+      <div class="grid-2-1">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Biểu Đồ Xu Hướng 30 Ngày</h2>
+              <p class="muted-text">Di chuột lên biểu đồ để xem chi tiết từng ngày</p>
+            </div>
+            <div class="segmented">
+              <button class="seg-btn active" data-chart="gold">Giá Vàng (SJC &amp; 9999)</button>
+              <button class="seg-btn" data-chart="vnindex">VN-Index</button>
+            </div>
+          </div>
+          <div id="trendChartWrap" class="chart-wrap"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Tỷ Trọng &amp; Quy Đổi Thế Giới</h2>
+          </div>
+          <div id="allocationDonutWrap" class="donut-wrap"></div>
+          <div id="worldGoldBox" class="info-box"></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>Bảng Vàng Nhanh</h2>
+            <button class="link-btn" data-jump="gold">Xem tất cả →</button>
+          </div>
+          <div id="quickGoldTable"></div>
+        </div>
+        <div class="card">
+          <div class="card-header">
+            <h2>Cổ Phiếu Yêu Thích (Watchlist)</h2>
+            <button class="link-btn" data-jump="stocks">Bảng điện đầy đủ →</button>
+          </div>
+          <div id="quickWatchlistTable"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: GOLD -->
+    <section id="tab-gold" class="tab-panel">
+      <div id="goldSummaryStrip" class="kpi-grid" style="margin-bottom: 16px;"></div>
+      <div class="card">
+        <div class="card-header wrap-gap">
+          <div>
+            <h2>Bảng Giá Vàng Trong Nước Chi Tiết</h2>
+            <p class="muted-text">Phân tách rõ Vàng miếng, Vàng nhẫn trơn 9999 và Vàng trang sức</p>
+          </div>
+          <div class="filters">
+            <select id="goldCategoryFilter" class="input">
+              <option value="ALL">Tất cả loại vàng</option>
+              <option value="Vàng miếng">Vàng miếng</option>
+              <option value="Vàng nhẫn trơn 9999">Vàng nhẫn trơn 9999</option>
+              <option value="Vàng trang sức">Vàng trang sức</option>
+            </select>
+            <div class="segmented" id="goldUnitToggle">
+              <button class="seg-btn active" type="button" data-gold-unit="luong">VNĐ / Lượng</button>
+              <button class="seg-btn" type="button" data-gold-unit="chi">VNĐ / Chỉ</button>
+            </div>
+          </div>
+        </div>
+        <div id="fullGoldTable" class="table-scroll"></div>
+      </div>
+    </section>
+
+    <!-- TAB 3: STOCKS -->
+    <section id="tab-stocks" class="tab-panel">
+      <div class="card">
+        <div class="card-header wrap-gap">
+          <div>
+            <h2>Bảng Điện Chứng Khoán</h2>
+            <p class="muted-text">Đơn vị giá: VNĐ | Bấm ★ để thêm vào danh sách theo dõi</p>
+          </div>
+          <div class="filters">
+            <input type="search" id="stockSearch" class="input" placeholder="Tìm mã (VD: FPT, VCB...)" />
+            <select id="exchangeFilter" class="input">
+              <option value="ALL">Tất cả sàn</option>
+              <option value="WATCHLIST">Yêu thích ★</option>
+              <option value="HOSE">HOSE</option>
+              <option value="HNX">HNX</option>
+              <option value="UPCOM">UPCOM</option>
+            </select>
+            <select id="sectorFilter" class="input">
+              <option value="ALL">Tất cả ngành</option>
+            </select>
+          </div>
+        </div>
+        <div id="fullStockTable" class="table-scroll"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: PORTFOLIO -->
+    <section id="tab-portfolio" class="tab-panel">
+      <div class="grid-1-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>Thêm Tài Sản Nắm Giữ</h2>
+          </div>
+          <form id="portfolioForm" class="form-stack">
+            <label>
+              Loại tài sản
+              <select id="pfAssetType" class="input">
+                <option value="stock">Cổ phiếu</option>
+                <option value="gold">Vàng</option>
+              </select>
+            </label>
+            <label>
+              Mã / Thương hiệu
+              <select id="pfSymbol" class="input"></select>
+            </label>
+            <div class="form-row">
+              <label>
+                Số lượng (<span id="pfUnitLabel">cp</span>)
+                <input type="number" id="pfQty" class="input" step="any" min="0.01" placeholder="100" required />
+              </label>
+              <label>
+                Giá vốn TB (VNĐ)
+                <input type="number" id="pfAvgPrice" class="input" step="any" min="100" placeholder="85000" required />
+              </label>
+            </div>
+            <label>
+              Ghi chú
+              <input type="text" id="pfNote" class="input" placeholder="VD: Tích sản dài hạn" />
+            </label>
+            <button type="submit" class="btn btn-primary">+ Lưu vào danh mục</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Danh Mục Hiện Tại</h2>
+              <p class="muted-text">Tự động tính lãi/lỗ theo giá thị trường mới nhất</p>
+            </div>
+          </div>
+          <div id="portfolioTable" class="table-scroll"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: ALERTS -->
+    <section id="tab-alerts" class="tab-panel">
+      <div class="grid-1-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>Tạo Cảnh Báo Giá</h2>
+          </div>
+          <form id="alertForm" class="form-stack">
+            <label>
+              Loại tài sản
+              <select id="alAssetType" class="input">
+                <option value="gold">Vàng</option>
+                <option value="stock">Cổ phiếu</option>
+              </select>
+            </label>
+            <label>
+              Mã / Thương hiệu
+              <select id="alSymbol" class="input"></select>
+            </label>
+            <div class="form-row">
+              <label>
+                Điều kiện
+                <select id="alCondition" class="input">
+                  <option value="above">Lớn hơn hoặc bằng (≥)</option>
+                  <option value="below">Nhỏ hơn hoặc bằng (≤)</option>
+                </select>
+              </label>
+              <label>
+                Giá mục tiêu (VNĐ)
+                <input type="number" id="alTargetPrice" class="input" step="any" min="100" required />
+              </label>
+            </div>
+            <button type="submit" class="btn btn-primary">+ Đặt cảnh báo</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Danh Sách Cảnh Báo</h2>
+          </div>
+          <div id="alertsTable" class="table-scroll"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Login / Register Modal -->
+  <div id="authModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="card-header">
+        <div class="segmented" id="authModeTabs">
+          <button type="button" class="seg-btn active" data-auth-mode="login">Đăng nhập</button>
+          <button type="button" class="seg-btn" data-auth-mode="register">Đăng ký</button>
+        </div>
+        <button id="closeAuthModal" class="btn btn-secondary" type="button">✕</button>
+      </div>
+      <form id="authForm" class="form-stack" novalidate>
+        <label>
+          Tên đăng nhập
+          <input type="text" id="authUsername" class="input" minlength="3" maxlength="32" placeholder="VD: nguyenvana" required />
+        </label>
+        <label>
+          Mật khẩu
+          <input type="password" id="authPassword" class="input" minlength="4" placeholder="Ít nhất 4 ký tự" required />
+        </label>
+        <div id="authError" class="auth-error hidden"></div>
+        <button id="authSubmitBtn" type="submit" class="btn btn-primary">Đăng nhập</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
